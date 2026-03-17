@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Twilight Split - Free HTML5 Game</title>
+<meta name="description" content="Play Twilight Split - Dodge drifting sun shards that clone themselves each time they cross the horizon line beneath you.">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta property="og:title" content="Twilight Split">
+<meta property="og:description" content="Tap to flip your phase between Dawn and Dusk — shards only kill you in your matching phase, but every shard that crosses the horizon splits.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://balinti.github.io/twilight-split/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#1a0a2e">
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;background:#050010;display:flex;justify-content:center;align-items:center;overflow:hidden;font-family:system-ui,-apple-system,sans-serif}
+#wrap{position:relative;width:min(420px,100vw);height:min(750px,100vh)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+// ============================================================
+// TWILIGHT SPLIT — Hyper-Casual HTML5 Canvas Game
+// ============================================================
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const wrap   = document.getElementById('wrap');
+
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+let W = 0, H = 0;
+
+function resize() {
+  const r = wrap.getBoundingClientRect();
+  W = r.width;  H = r.height;
+  canvas.width  = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  generateStars();
+}
+new ResizeObserver(resize).observe(wrap);
+resize();
+
+// ─── STATE ─────────────────────────────────────────────────
+let state  = 'start';   // 'start' | 'playing' | 'gameover'
+let score  = 0;
+let best   = +localStorage.getItem('ts_best') || 0;
+let tick   = 0;         // always increments
+
+// Player
+let phase      = 'dawn'; // 'dawn' | 'dusk'
+let phaseLocked     = false;
+let phaseLockTimer  = 0;
+let lastPhaseLockScore = 85; // first trigger at 100
+
+// Effects
+let shakeFrames = 0, shakeAmp = 0;
+let flashFrames = 0;
+
+// Objects
+let shards    = [];
+let particles = [];
+let texts     = [];
+let stars     = [];
+
+// Spawn
+let spawnCooldown = 0;
+
+// ─── STARS ─────────────────────────────────────────────────
+function generateStars() {
+  stars = [];
+  const n = Math.floor((W * H * 0.5) / 2800) + 45;
+  for (let i = 0; i < n; i++) {
+    stars.push({
+      x: Math.random() * W,
+      y: H / 2 + Math.random() * H / 2,
+      r: Math.random() * 1.4 + 0.3,
+      phase: Math.random() * Math.PI * 2,
+      speed: 0.01 + Math.random() * 0.03
+    });
+  }
+}
+
+// ─── GAME LIFECYCLE ────────────────────────────────────────
+function startGame() {
+  state = 'playing';
+  score = 0;
+  shards = []; particles = []; texts = [];
+  spawnCooldown = 80;
+  phase = 'dawn';
+  phaseLocked = false;
+  phaseLockTimer = 0;
+  lastPhaseLockScore = 85;
+  shakeFrames = 0; flashFrames = 0;
+}
+
+function die() {
+  state = 'gameover';
+  if (score > best) {
+    best = score;
+    localStorage.setItem('ts_best', best);
+  }
+  burst(W / 2, H / 2, 55, ['#ff6b35','#ffd700','#ff4488','#ffffff','#ffaa00']);
+  shakeFrames = 38;  shakeAmp = 14;
+  flashFrames = 20;
+}
+
+// ─── PHASE ─────────────────────────────────────────────────
+function flipPhase() {
+  if (phaseLocked) return;
+  phase = phase === 'dawn' ? 'dusk' : 'dawn';
+  ringBurst(W / 2, H / 2, phase === 'dawn' ? '#ffd700' : '#9966ff');
+}
+
+// ─── PARTICLES ─────────────────────────────────────────────
+function burst(x, y, n, colors) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 2 + Math.random() * 9;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+      r: 1.5 + Math.random() * 4,
+      life: 1, decay: 0.02 + Math.random() * 0.025,
+      color: colors[Math.floor(Math.random() * colors.length)]
+    });
+  }
+}
+
+function ringBurst(x, y, color) {
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const spd = 3 + Math.random() * 4;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+      r: 2.5, life: 1, decay: 0.032, color
+    });
+  }
+}
+
+function splitBurst(x, y, type) {
+  const color = type === 'golden' ? '#ffd700' : '#9966ff';
+  for (let i = 0; i < 20; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 1.5 + Math.random() * 5;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+      r: 1.5 + Math.random() * 3, life: 1, decay: 0.038, color
+    });
+  }
+}
+
+function addText(x, y, txt, color) {
+  texts.push({ x, y, txt, color, life: 1, vy: -1.8 });
+}
+
+// ─── PROGRESSION ───────────────────────────────────────────
+function getSpawnInterval() {
+  if (score < 10)  return 155;
+  if (score < 25)  return 125;
+  if (score < 50)  return 100;
+  if (score < 100) return 82;
+  return 65;
+}
+
+function getMaxShards() {
+  if (score < 10)  return 1;
+  if (score < 25)  return 2;
+  return 3;
+}
+
+function getShardSpeed() {
+  let spd = 2.9;
+  if (score >= 50)  spd *= 1.2;
+  if (score >= 100) spd *= 1.15;
+  return spd;
+}
+
+function getNumChildren() {
+  return score >= 25 ? 3 : 2;
+}
+
+// ─── SHARDS ────────────────────────────────────────────────
+function makeShard(type, x, y, vx, vy) {
+  return {
+    type,               // 'golden' | 'indigo'
+    x, y, vx, vy,
+    prevY: y,
+    w: 13 + Math.random() * 9,
+    h: 30 + Math.random() * 20,
+    rot: (Math.random() - 0.5) * 0.55,
+    trail: [],
+    hasCrossed: false,
+    ghostBonus: false,
+    delay: 0
+  };
+}
+
+function spawnNewShard() {
+  const type = Math.random() < 0.5 ? 'golden' : 'indigo';
+  const x    = W * 0.08 + Math.random() * W * 0.84;
+  const spd  = getShardSpeed();
+  if (type === 'golden') {
+    return makeShard(type, x, -55, (Math.random() - 0.5) * 1.6, spd);
+  } else {
+    return makeShard(type, x, H + 55, (Math.random() - 0.5) * 1.6, -spd);
+  }
+}
+
+// ─── UPDATE ────────────────────────────────────────────────
+function update() {
+  tick++;
+  if (state !== 'playing') return;
+
+  const hz = H / 2;
+
+  // Phase lock trigger (score >= 100, every 15 pts)
+  if (score >= 100 && score - lastPhaseLockScore >= 15 && !phaseLocked) {
+    phaseLocked = true;
+    phaseLockTimer = 120;
+    lastPhaseLockScore = score;
+  }
+  if (phaseLocked) {
+    phaseLockTimer--;
+    if (phaseLockTimer <= 0) phaseLocked = false;
+  }
+
+  // Spawn
+  spawnCooldown--;
+  if (spawnCooldown <= 0 && shards.filter(s => s.delay <= 0).length < getMaxShards()) {
+    shards.push(spawnNewShard());
+    spawnCooldown = getSpawnInterval();
+  }
+
+  // Update shards
+  for (let i = shards.length - 1; i >= 0; i--) {
+    const s = shards[i];
+
+    // Child stagger delay
+    if (s.delay > 0) { s.delay--; continue; }
+
+    // Trail
+    s.prevY = s.y;
+    s.trail.unshift({ x: s.x, y: s.y });
+    if (s.trail.length > 11) s.trail.pop();
+
+    s.x += s.vx;
+    s.y += s.vy;
+
+    // Horizon crossing — split mechanic
+    if (!s.hasCrossed) {
+      const crossDown = (s.type === 'golden' && s.prevY < hz && s.y >= hz);
+      const crossUp   = (s.type === 'indigo' && s.prevY > hz && s.y <= hz);
+
+      if (crossDown || crossUp) {
+        s.hasCrossed = true;
+        splitBurst(s.x, hz, s.type);
+
+        const childType = s.type === 'golden' ? 'indigo' : 'golden';
+        const n   = getNumChildren();
+        const spd = getShardSpeed();
+
+        for (let c = 0; c < n; c++) {
+          const offset = (c - (n - 1) / 2) * 0.28; // fan ±16°
+          const cvx = Math.sin(offset) * spd + s.vx * 0.25;
+          const cvy = (childType === 'indigo' ? -1 : 1) * Math.abs(spd * Math.cos(offset));
+          const child = makeShard(childType, s.x, hz, cvx, cvy);
+          child.hasCrossed = true;
+          child.delay = c * 10;       // 10-frame stagger ≈ 167ms
+          shards.push(child);
+        }
+
+        score++;
+        addText(s.x, hz + (s.vy > 0 ? 22 : -32), '+1', '#ffffff');
+        shards.splice(i, 1);
+        continue;
+      }
+    }
+
+    // Collision with player orb (always at W/2, H/2)
+    const dx = s.x - W / 2;
+    const dy = s.y - hz;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    const lethal = (s.type === 'golden' && phase === 'dawn') ||
+                   (s.type === 'indigo' && phase === 'dusk');
+
+    if (lethal && dist < 16) {
+      die();
+      return;
+    }
+
+    // Ghost bonus — wrong phase passes close
+    if (!lethal && !s.ghostBonus && dist < 24) {
+      s.ghostBonus = true;
+      score += 3;
+      addText(W / 2, hz - 48, '+3 GHOST', '#88ffcc');
+    }
+
+    // Cull off-screen
+    if (s.y > H + 90 || s.y < -90 || s.x < -90 || s.x > W + 90) {
+      shards.splice(i, 1);
+    }
+  }
+
+  // Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;  p.y += p.vy;
+    p.vx *= 0.93; p.vy *= 0.93;
+    p.life -= p.decay;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Float texts
+  for (let i = texts.length - 1; i >= 0; i--) {
+    const t = texts[i];
+    t.y += t.vy;
+    t.life -= 0.025;
+    if (t.life <= 0) texts.splice(i, 1);
+  }
+
+  if (shakeFrames > 0) shakeFrames--;
+  if (flashFrames > 0) flashFrames--;
+}
+
+// ─── DRAW ──────────────────────────────────────────────────
+function draw() {
+  const hz = H / 2;
+
+  // Shake offset
+  let sx = 0, sy = 0;
+  if (shakeFrames > 0) {
+    sx = (Math.random() - 0.5) * shakeAmp;
+    sy = (Math.random() - 0.5) * shakeAmp;
+    shakeAmp *= 0.9;
+  }
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // ── BACKGROUND ──
+
+  // Dawn zone (top)
+  const dawnG = ctx.createLinearGradient(0, 0, 0, hz);
+  dawnG.addColorStop(0,    '#1e0600');
+  dawnG.addColorStop(0.35, '#7a3000');
+  dawnG.addColorStop(0.72, '#cc6610');
+  dawnG.addColorStop(1,    '#e8b030');
+  ctx.fillStyle = dawnG;
+  ctx.fillRect(0, 0, W, hz);
+
+  // Sun rays
+  drawRays(hz);
+
+  // Dusk zone (bottom)
+  const duskG = ctx.createLinearGradient(0, hz, 0, H);
+  duskG.addColorStop(0,    '#1a0f3d');
+  duskG.addColorStop(0.45, '#260d52');
+  duskG.addColorStop(0.8,  '#15083a');
+  duskG.addColorStop(1,    '#030008');
+  ctx.fillStyle = duskG;
+  ctx.fillRect(0, hz, W, H - hz);
+
+  // Stars
+  drawStars();
+
+  // Horizon line
+  drawHorizon(hz);
+
+  // Shards
+  for (const s of shards) {
+    if (s.delay > 0) continue;
+    drawShard(s, hz);
+  }
+
+  // Particles
+  for (const p of particles) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle   = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Player orb
+  drawPlayer(hz);
+
+  // Floating text
+  for (const t of texts) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, t.life);
+    ctx.font = 'bold 15px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = t.color;
+    ctx.fillText(t.txt, t.x, t.y);
+    ctx.restore();
+  }
+
+  // HUD
+  if (state === 'playing') drawHUD();
+
+  // Flash overlay
+  if (flashFrames > 0) {
+    ctx.save();
+    ctx.globalAlpha = (flashFrames / 20) * 0.45;
+    ctx.fillStyle   = '#ff1111';
+    ctx.fillRect(-30, -30, W + 60, H + 60);
+    ctx.restore();
+  }
+
+  ctx.restore();
+
+  // Screens drawn outside shake
+  if (state === 'start')    drawStart();
+  if (state === 'gameover') drawGameOver();
+}
+
+function drawRays(hz) {
+  ctx.save();
+  ctx.globalAlpha = 0.065;
+  const cx = W / 2, cy = 0;
+  for (let i = 0; i < 14; i++) {
+    const a = ((i / 14) - 0.5) * Math.PI * 1.25;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a) * H * 1.2, cy + Math.sin(a) * H * 1.2);
+    ctx.strokeStyle = '#ffe080';
+    ctx.lineWidth   = 30;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawStars() {
+  ctx.save();
+  for (const s of stars) {
+    const b = Math.sin(tick * s.speed + s.phase) * 0.35 + 0.65;
+    ctx.globalAlpha = b * 0.75;
+    ctx.fillStyle   = '#e8e0ff';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawHorizon(y) {
+  const pulse = phaseLocked ? (Math.sin(tick * 0.25) * 0.5 + 0.5) : 0;
+
+  // Soft glow backing
+  ctx.save();
+  ctx.globalAlpha = 0.22 + pulse * 0.18;
+  const glow = ctx.createLinearGradient(0, y - 14, 0, y + 14);
+  glow.addColorStop(0,   '#ffd700');
+  glow.addColorStop(0.5, 'rgba(255,255,255,0)');
+  glow.addColorStop(1,   '#8844ff');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, y - 14, W, 28);
+  ctx.restore();
+
+  // Main line
+  const lineG = ctx.createLinearGradient(0, y - 2, 0, y + 2);
+  if (phaseLocked) {
+    const lc = phase === 'dawn'
+      ? `rgba(255,215,0,${0.7 + pulse * 0.3})`
+      : `rgba(140,80,255,${0.7 + pulse * 0.3})`;
+    lineG.addColorStop(0, lc);
+    lineG.addColorStop(1, lc);
+  } else {
+    lineG.addColorStop(0,    '#ffd700');
+    lineG.addColorStop(0.45, '#ffffff');
+    lineG.addColorStop(1,    '#7c4cff');
+  }
+  ctx.fillStyle = lineG;
+  ctx.fillRect(0, y - 2, W, 4);
+}
+
+function drawShard(s, hz) {
+  const lethal = (s.type === 'golden' && phase === 'dawn') ||
+                 (s.type === 'indigo'  && phase === 'dusk');
+  const alpha    = lethal ? 1.0 : 0.28;
+  const baseCol  = s.type === 'golden' ? '#ffc840' : '#8844ff';
+  const glowCol  = s.type === 'golden' ? '#ff8800' : '#5511cc';
+  const tipCol   = s.type === 'golden' ? '#fffbe0' : '#d4c0ff';
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Trail (lethal only)
+  if (lethal && s.trail.length > 2) {
+    for (let i = 1; i < s.trail.length; i++) {
+      const t = i / s.trail.length;
+      ctx.save();
+      ctx.globalAlpha = alpha * t * 0.32;
+      ctx.fillStyle   = baseCol;
+      const tw = s.w * t * 0.55;
+      const th = s.h * t * 0.38;
+      ctx.translate(s.trail[i].x, s.trail[i].y);
+      ctx.rotate(s.rot);
+      ctx.beginPath();
+      ctx.moveTo(0, -th);
+      ctx.lineTo(tw, 0);
+      ctx.lineTo(0, th);
+      ctx.lineTo(-tw, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  ctx.translate(s.x, s.y);
+  ctx.rotate(s.rot);
+
+  if (lethal) {
+    ctx.shadowBlur  = 22;
+    ctx.shadowColor = glowCol;
+
+    const g = ctx.createLinearGradient(0, -s.h / 2, 0, s.h / 2);
+    g.addColorStop(0,    tipCol);
+    g.addColorStop(0.45, baseCol);
+    g.addColorStop(1,    glowCol);
+    ctx.fillStyle = g;
+
+    ctx.beginPath();
+    ctx.moveTo(0, -s.h / 2);
+    ctx.lineTo(s.w / 2, 0);
+    ctx.lineTo(0, s.h / 2);
+    ctx.lineTo(-s.w / 2, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Inner highlight
+    ctx.shadowBlur  = 0;
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle   = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(0, -s.h / 2 + 3);
+    ctx.lineTo(s.w / 5.5, -s.h / 7);
+    ctx.lineTo(0, -s.h / 4);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // Ghost — dashed outline
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = baseCol;
+    ctx.lineWidth   = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -s.h / 2);
+    ctx.lineTo(s.w / 2, 0);
+    ctx.lineTo(0, s.h / 2);
+    ctx.lineTo(-s.w / 2, 0);
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawPlayer(y) {
+  const x      = W / 2;
+  const isDawn = phase === 'dawn';
+  const oc     = isDawn ? '#ffd700' : '#9966ff';
+  const og     = isDawn ? '#ff8800' : '#4400aa';
+
+  // Phase-lock ring
+  if (phaseLocked) {
+    const p = Math.sin(tick * 0.25) * 0.5 + 0.5;
+    ctx.save();
+    ctx.globalAlpha  = 0.6 * p;
+    ctx.strokeStyle  = oc;
+    ctx.lineWidth    = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, 29 + p * 10, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Subtle outer ring
+  const rp = Math.sin(tick * 0.08) * 0.3 + 0.7;
+  ctx.save();
+  ctx.globalAlpha = 0.28 * rp;
+  ctx.strokeStyle = oc;
+  ctx.lineWidth   = 3;
+  ctx.beginPath();
+  ctx.arc(x, y, 22, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Orb body
+  ctx.save();
+  ctx.shadowBlur  = 28;
+  ctx.shadowColor = og;
+  const gr = ctx.createRadialGradient(x - 5, y - 5, 2, x, y, 16);
+  gr.addColorStop(0,   '#ffffff');
+  gr.addColorStop(0.35, oc);
+  gr.addColorStop(1,   og);
+  ctx.fillStyle = gr;
+  ctx.beginPath();
+  ctx.arc(x, y, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Orbit dots
+  ctx.save();
+  ctx.globalAlpha = 0.68;
+  ctx.fillStyle   = isDawn ? '#ffe8aa' : '#ccbbff';
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + tick * 0.042;
+    ctx.beginPath();
+    ctx.arc(x + Math.cos(a) * 22, y + Math.sin(a) * 22, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawHUD() {
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  // Score
+  ctx.font        = 'bold 34px system-ui';
+  ctx.fillStyle   = '#ffffff';
+  ctx.globalAlpha = 0.95;
+  ctx.fillText(score, W / 2, 52);
+
+  // Best
+  ctx.font        = '13px system-ui';
+  ctx.globalAlpha = 0.44;
+  ctx.fillText('BEST ' + best, W / 2, 72);
+
+  // Phase label
+  const isDawn = phase === 'dawn';
+  ctx.textAlign   = 'left';
+  ctx.globalAlpha = 0.7;
+  ctx.font        = 'bold 11px system-ui';
+  ctx.fillStyle   = isDawn ? '#ffd700' : '#9966ff';
+  ctx.fillText(isDawn ? '☀ DAWN' : '☾ DUSK', 14, isDawn ? H / 2 - 28 : H / 2 + 44);
+
+  // Phase-lock warning
+  if (phaseLocked) {
+    const p = Math.sin(tick * 0.25) * 0.5 + 0.5;
+    ctx.textAlign   = 'center';
+    ctx.globalAlpha = p;
+    ctx.font        = 'bold 12px system-ui';
+    ctx.fillStyle   = isDawn ? '#ffd700' : '#9966ff';
+    ctx.fillText('PHASE LOCKED', W / 2, H - 28);
+  }
+
+  ctx.restore();
+}
+
+// ─── START SCREEN ──────────────────────────────────────────
+function drawStart() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.56)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+
+  // TWILIGHT
+  ctx.font        = 'bold 48px system-ui';
+  ctx.shadowBlur  = 30;
+  ctx.shadowColor = '#ff9900';
+  ctx.fillStyle   = '#ffd700';
+  ctx.fillText('TWILIGHT', W / 2, H / 2 - 72);
+
+  // SPLIT
+  ctx.shadowColor = '#6600ff';
+  ctx.fillStyle   = '#bb99ff';
+  ctx.fillText('SPLIT', W / 2, H / 2 - 18);
+  ctx.shadowBlur  = 0;
+
+  // Divider
+  ctx.globalAlpha = 0.38;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(W / 2 - 85, H / 2 + 8);
+  ctx.lineTo(W / 2 + 85, H / 2 + 8);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Rules
+  ctx.font      = '14px system-ui';
+  ctx.fillStyle = '#ffd700';
+  ctx.fillText('☀ Golden shard → lethal in DAWN', W / 2, H / 2 + 34);
+  ctx.fillStyle = '#9966ff';
+  ctx.fillText('☾ Indigo shard → lethal in DUSK', W / 2, H / 2 + 57);
+  ctx.fillStyle = 'rgba(255,255,255,0.52)';
+  ctx.font      = '13px system-ui';
+  ctx.fillText('Crossing the horizon makes shards SPLIT', W / 2, H / 2 + 80);
+
+  // Tap prompt (pulse)
+  const p = Math.sin(tick * 0.07) * 0.3 + 0.7;
+  ctx.globalAlpha = p;
+  ctx.font        = 'bold 19px system-ui';
+  ctx.fillStyle   = '#ffffff';
+  ctx.fillText('TAP TO START', W / 2, H / 2 + 122);
+
+  ctx.restore();
+}
+
+// ─── GAME OVER SCREEN ──────────────────────────────────────
+function drawGameOver() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.72)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+
+  // Game Over
+  ctx.font        = 'bold 40px system-ui';
+  ctx.shadowBlur  = 18;
+  ctx.shadowColor = '#ff0000';
+  ctx.fillStyle   = '#ff4444';
+  ctx.fillText('GAME OVER', W / 2, H / 2 - 95);
+  ctx.shadowBlur = 0;
+
+  // Score
+  ctx.font = 'bold 64px system-ui';
+  const sg = ctx.createLinearGradient(W / 2 - 70, 0, W / 2 + 70, 0);
+  sg.addColorStop(0, '#ffd700');
+  sg.addColorStop(1, '#aa88ff');
+  ctx.fillStyle = sg;
+  ctx.fillText(score, W / 2, H / 2 - 20);
+
+  ctx.font      = '15px system-ui';
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText('SCORE', W / 2, H / 2 + 8);
+
+  // Best / new best
+  if (score > 0 && score >= best) {
+    ctx.font        = 'bold 19px system-ui';
+    ctx.shadowBlur  = 12;
+    ctx.shadowColor = '#ffa500';
+    ctx.fillStyle   = '#ffd700';
+    ctx.fillText('\u2726 NEW BEST \u2726', W / 2, H / 2 + 44);
+    ctx.shadowBlur  = 0;
+  } else {
+    ctx.font      = '15px system-ui';
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.fillText('BEST: ' + best, W / 2, H / 2 + 44);
+  }
+
+  // Share button
+  const bx = W / 2, by = H / 2 + 95;
+  ctx.fillStyle   = 'rgba(255,255,255,0.1)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth   = 1;
+  rRect(W / 2 - 88, by - 22, 176, 44, 10);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font      = 'bold 14px system-ui';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('SHARE SCORE', bx, by + 6);
+
+  // Retry prompt
+  const pp = Math.sin(tick * 0.07) * 0.3 + 0.7;
+  ctx.globalAlpha = pp;
+  ctx.font        = 'bold 18px system-ui';
+  ctx.fillStyle   = '#ffffff';
+  ctx.fillText('TAP TO RETRY', W / 2, H / 2 + 158);
+
+  ctx.restore();
+}
+
+function rRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y,     x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x,     y + h, r);
+  ctx.arcTo(x,     y + h, x,     y,     r);
+  ctx.arcTo(x,     y,     x + w, y,     r);
+  ctx.closePath();
+}
+
+// ─── INPUT ─────────────────────────────────────────────────
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+
+  if (state === 'gameover') {
+    // Check share button hit
+    const rect = canvas.getBoundingClientRect();
+    const mx   = (e.clientX - rect.left) * (W / rect.width);
+    const my   = (e.clientY - rect.top)  * (H / rect.height);
+    const by   = H / 2 + 95;
+    if (mx > W / 2 - 88 && mx < W / 2 + 88 && my > by - 22 && my < by + 22) {
+      if (navigator.share) {
+        navigator.share({
+          title: 'Twilight Split',
+          text:  `I scored ${score} in Twilight Split! Can you beat me? \uD83C\uDF05`,
+          url:   'https://balinti.github.io/twilight-split/'
+        }).catch(() => {});
+      }
+      return;
+    }
+    startGame();
+    return;
+  }
+
+  if (state === 'start')   { startGame(); return; }
+  if (state === 'playing') { flipPhase(); }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    if (state === 'start')    startGame();
+    else if (state === 'playing')  flipPhase();
+    else if (state === 'gameover') startGame();
+  }
+});
+
+// ─── LOOP ──────────────────────────────────────────────────
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
